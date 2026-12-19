@@ -1,0 +1,48 @@
+name: Build a tagged release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Check the version and build
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(awk '/^VERSION :=/ {print $3}' Makefile)"
+          make
+          build/bin/linux-amd64/hugo version | grep -F "VendorInfo=CeruleanJobs/${GITHUB_REF_NAME#v}"
+          cd build/dist
+          sha256sum -c ./*_checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: build/dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Create a draft on the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c ./*_checksums.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes ./*.tar.gz ./*_checksums.txt
