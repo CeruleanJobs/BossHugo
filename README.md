@@ -1,7 +1,7 @@
 # Hugo builds for Cerulean
 
 This distribution builds [Hugo 0.172.4](https://github.com/gohugoio/hugo/releases/tag/v0.172.4)
-with deploy support and two changes.
+with deploy support and the following changes.
 
 * The [minifier](https://github.com/jpg/hugo/commit/972dd3ef8cebb6cac93d08a961e183cfcce8b258)
   reuses the result of minifying repeated inline JavaScript, CSS and SVG.
@@ -9,24 +9,44 @@ with deploy support and two changes.
 * The [CSS integration](https://github.com/jpg/hugo/pull/2) can run
   [Rocketwind](https://github.com/jpg/rocketwind/commit/9545e8a2cfe29f441da95810979acf7a37be421a)
   inside Hugo. It targets Tailwind CSS 4.3.4. The default engine still runs the CLI.
+* [Brotli and deployment caching](https://github.com/jpg/hugo/pull/5) let
+  `hugo deploy` reuse compressed checksums when the source, encoder, settings,
+  remote object size and remote checksum agree. Existing gzip rules benefit too.
+
+## Deploy with Brotli
+
+Apply `brotli` only to files that should be served with Content-Encoding br.
+Choose an integer quality from 0 to 11. Keep gzip off on that matcher. The
+first match wins. Provide a fallback at the origin or edge for viewers who
+cannot decode Brotli.
+
+```toml
+[[deployment.matchers]]
+pattern = '\.html$'
+brotli = 5
+```
+
+Keep Hugo's miscellaneous file cache between builds to reuse the per-target
+`deploy-*.bin` snapshots. Losing the cache only costs time. The listing is
+always read again. A missing remote checksum triggers compression.
 
 ## Install
 
-Choose the [release](https://github.com/CeruleanJobs/hugo/releases/tag/v0.172.4-cerulean.1)
+Choose the [release](https://github.com/CeruleanJobs/hugo/releases/tag/v0.172.4-cerulean.2)
 for Apple silicon (`darwin-arm64`), Linux x86-64 (`linux-amd64`) or Linux Arm
 (`linux-arm64`). Download the archive and checksum file into an empty directory.
 For example, on Apple silicon run
 
 ```sh
 set -eu
-version=0.172.4-cerulean.1
+version=0.172.4-cerulean.2
 archive="hugo_withdeploy_${version}_darwin-arm64.tar.gz"
 grep -F "  $archive" "hugo_${version}_checksums.txt" | shasum -a 256 -c -
 tar -xzf "$archive"
 ./hugo version
 ```
 
-Look for `VendorInfo=CeruleanJobs/0.172.4-cerulean.1`. Keep the archive digest
+Look for `VendorInfo=CeruleanJobs/0.172.4-cerulean.2`. Keep the archive digest
 in the consuming project so an upgrade changes the version and digest together.
 The macOS build is for local development and has no Apple notarisation.
 
@@ -53,4 +73,4 @@ and a SHA-256 manifest in `build/dist/`. The Go compiler uses the release's
 dependencies and a local replacement for Rocketwind.
 
 The archives include Hugo's Apache 2.0 licence and the MIT licences for
-Rocketwind and Tailwind CSS. This is an independent distribution.
+Brotli, Rocketwind and Tailwind CSS. This is an independent distribution.

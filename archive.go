@@ -22,6 +22,7 @@ func pack(out io.Writer, root, platform string) error {
 	}{
 		{"bin/" + platform + "/hugo", "hugo", 0755},
 		{"src/LICENSE", "LICENSE", 0644},
+		{"LICENSE-Brotli", "LICENSE-Brotli", 0644},
 		{"compiler/LICENSE", "LICENSE-Rocketwind", 0644},
 		{"compiler/testdata/upstream/LICENSE", "LICENSE-Tailwind", 0644},
 	} {
