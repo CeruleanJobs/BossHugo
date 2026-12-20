@@ -1,7 +1,8 @@
-# Hugo builds for Cerulean
+# BossHugo
 
-This distribution builds [Hugo 0.172.4](https://github.com/gohugoio/hugo/releases/tag/v0.172.4)
-with deploy support and the following changes.
+BossHugo is an independent distribution of
+[Hugo 0.172.4](https://github.com/gohugoio/hugo/releases/tag/v0.172.4).
+It keeps the `hugo` command and includes `hugo deploy`.
 
 * The [minifier](https://github.com/jpg/hugo/commit/972dd3ef8cebb6cac93d08a961e183cfcce8b258)
   reuses the result of minifying repeated inline JavaScript, CSS and SVG.
@@ -32,7 +33,7 @@ always read again. A missing remote checksum triggers compression.
 
 ## Install
 
-Choose the [release](https://github.com/CeruleanJobs/hugo/releases/tag/v0.172.4-cerulean.2)
+Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.172.4-cerulean.2)
 for Apple silicon (`darwin-arm64`), Linux x86-64 (`linux-amd64`) or Linux Arm
 (`linux-arm64`). Download the archive and checksum file into an empty directory.
 For example, on Apple silicon run
