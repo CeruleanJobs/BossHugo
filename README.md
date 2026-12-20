@@ -13,6 +13,31 @@ It keeps the `hugo` command and includes `hugo deploy`.
 * [Brotli and deployment caching](https://github.com/jpg/hugo/pull/5) let
   `hugo deploy` reuse compressed checksums when the source, encoder, settings,
   remote object size and remote checksum agree. Existing gzip rules benefit too.
+* The Go compiler uses [profile-guided optimisation](https://go.dev/doc/pgo)
+  trained on a full multilingual site build on Linux Arm64. The included
+  profile retains call stacks, line numbers and weights. Machine addresses,
+  filenames, labels and timestamps have been removed or anonymised.
+
+## Deploy two targets with one listing
+
+When fingerprinted assets and pages share a bucket, give them separate named
+targets with the same URL and mutually exclusive file filters. For example,
+if your targets are called `assets` and `pages`, run
+
+```sh
+hugo deploy --assetsTarget assets --target pages --dryRun
+```
+
+Review the plan before removing `--dryRun`. BossHugo lists the bucket once
+per invocation and checks the keys for overlap. It publishes the assets
+first, keeps old fingerprints and stops if the asset pass fails. The normal
+`--maxDeletes` limit applies to pages. Each target has its own compression
+cache. The asset summary and timing information go to stderr, leaving the
+page summary on stdout.
+
+Both target names must be explicit and different. Neither may use
+`stripIndexHTML`. Keep other writers out of the bucket during publication.
+Omit `--assetsTarget` for a single target.
 
 ## Deploy with Brotli
 
@@ -33,21 +58,21 @@ always read again. A missing remote checksum triggers compression.
 
 ## Install
 
-Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.172.4-cerulean.2)
+Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.172.4-cerulean.3)
 for Apple silicon (`darwin-arm64`), Linux x86-64 (`linux-amd64`) or Linux Arm
 (`linux-arm64`). Download the archive and checksum file into an empty directory.
 For example, on Apple silicon run
 
 ```sh
 set -eu
-version=0.172.4-cerulean.2
+version=0.172.4-cerulean.3
 archive="hugo_withdeploy_${version}_darwin-arm64.tar.gz"
 grep -F "  $archive" "hugo_${version}_checksums.txt" | shasum -a 256 -c -
 tar -xzf "$archive"
 ./hugo version
 ```
 
-Look for `VendorInfo=CeruleanJobs/0.172.4-cerulean.2`. Keep the archive digest
+Look for `VendorInfo=CeruleanJobs/0.172.4-cerulean.3`. Keep the archive digest
 in the consuming project so an upgrade changes the version and digest together.
 The macOS build is for local development and has no Apple notarisation.
 

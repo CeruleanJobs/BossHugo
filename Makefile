@@ -1,6 +1,6 @@
 # Upstream releases and the public patch sets are pinned by commit.
-VERSION := 0.172.4-cerulean.2
-DATE := 2026-12-19T13:54:00Z
+VERSION := 0.172.4-cerulean.3
+DATE := 2026-12-20T06:32:00Z
 HUGO := b4adbf220adc65d60aad30d633a4e1d5e525f4b2
 BASE := 355f32f6f6e1b2fe6d24f81940c00379050014cd
 CACHE := 972dd3ef8cebb6cac93d08a961e183cfcce8b258
@@ -33,6 +33,7 @@ prepare:
 	git -C build/upstream diff $(BASE) $(ENGINE) -- . ':!go.mod' ':!go.sum' > build/engine.patch
 	git -C build/upstream diff -U1 $(DEPLOY_BASE) $(DEPLOY) -- deploy ':!deploy/BENCHMARK.md' > build/deploy.patch
 	git apply --directory=build/src build/cache.patch build/engine.patch build/deploy.patch
+	git apply --directory=build/src patches/shared-listing.patch
 	test -s build/src/minifiers/fragments.go && test -s build/src/deploy/compression_cache.go && test -s build/src/resources/resource_transformers/cssjs/rocketwind.go
 	cd build/src && go mod edit -require=github.com/andybalholm/brotli@v1.2.6 -require=github.com/andreyvit/rocketwind@v0.1.0 -replace=github.com/andreyvit/rocketwind=../compiler
 
@@ -41,7 +42,7 @@ test: prepare
 
 $(PLATFORMS): prepare
 	mkdir -p build/bin/$@
-	cd build/src && GOOS=$(word 1,$(subst -, ,$@)) GOARCH=$(word 2,$(subst -, ,$@)) go build -trimpath -buildvcs=false -mod=readonly -tags withdeploy,withrocketwind -ldflags "$(LD)" -o ../bin/$@/hugo .
+	cd build/src && GOOS=$(word 1,$(subst -, ,$@)) GOARCH=$(word 2,$(subst -, ,$@)) go build -trimpath -buildvcs=false -mod=readonly -tags withdeploy,withrocketwind -pgo=../../render.pprof -ldflags "$(LD)" -o ../bin/$@/hugo .
 
 package: $(PLATFORMS)
 	cd build/src && cp "$$(go list -mod=readonly -m -f '{{.Dir}}' github.com/andybalholm/brotli)/LICENSE" ../LICENSE-Brotli

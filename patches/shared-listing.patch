@@ -1,0 +1,443 @@
+diff --git a/commands/deploy_flags.go b/commands/deploy_flags.go
+index d432654..ce2da11 100644
+--- a/commands/deploy_flags.go
++++ b/commands/deploy_flags.go
+@@ -22,6 +22,7 @@ func applyDeployFlags(cmd *cobra.Command, r *rootCommand) {
+ 	cmd.ValidArgsFunction = cobra.NoFileCompletions
+ 	cmd.Flags().String("target", "", "target deployment from deployments section in config file; defaults to the first one")
+ 	_ = cmd.RegisterFlagCompletionFunc("target", cobra.NoFileCompletions)
++	cmd.Flags().String("assetsTarget", "", "deploy this disjoint target first without deletions, sharing one bucket listing with --target")
+ 	cmd.Flags().Bool("confirm", false, "ask for confirmation before making changes to the target")
+ 	cmd.Flags().Bool("dryRun", false, "dry run")
+ 	cmd.Flags().Bool("force", false, "force upload of all files")
+diff --git a/deploy/deploy.go b/deploy/deploy.go
+index 2fd92c6..ed45f52 100644
+--- a/deploy/deploy.go
++++ b/deploy/deploy.go
+@@ -129,6 +129,15 @@ func (d *Deployer) Deploy(ctx context.Context) error {
+ 		d.logger = loggers.NewDefault()
+ 	}
+ 
++	var assets *deployconfig.Target
++	if d.cfg.AssetsTarget != "" {
++		var err error
++		assets, err = d.assetsTarget()
++		if err != nil {
++			return err
++		}
++	}
++
+ 	bucket, err := d.openBucket(ctx)
+ 	if err != nil {
+ 		return err
+@@ -138,6 +147,13 @@ func (d *Deployer) Deploy(ctx context.Context) error {
+ 		d.cfg.Workers = 10
+ 	}
+ 
++	if assets != nil {
++		return d.deployWithAssets(ctx, bucket, assets)
++	}
++	return d.deployTarget(ctx, bucket, nil, nil)
++}
++
++func (d *Deployer) deployTarget(ctx context.Context, bucket *blob.Bucket, remote map[string]*blob.ListObject, next *deployconfig.Target) error {
+ 	// List the target first so the local walk can skip compression.
+ 	var include, exclude hstrings.Matcher
+ 	var mappath func(string) string
+@@ -147,9 +163,12 @@ func (d *Deployer) Deploy(ctx context.Context) error {
+ 			mappath = stripIndexHTML
+ 		}
+ 	}
+-	remote, err := d.walkRemote(ctx, bucket, include, exclude)
+-	if err != nil {
+-		return err
++	if remote == nil {
++		var err error
++		remote, err = d.walkRemote(ctx, bucket, include, exclude)
++		if err != nil {
++			return err
++		}
+ 	}
+ 	d.logger.Infof("Found %d remote files.\n", len(remote))
+ 	d.summary.NumRemote = len(remote)
+@@ -161,6 +180,15 @@ func (d *Deployer) Deploy(ctx context.Context) error {
+ 	d.logger.Infof("Found %d local files.\n", len(local))
+ 	d.summary.NumLocal = len(local)
+ 
++	// Newly published assets must also be outside the second target's namespace.
++	if next != nil {
++		for key := range local {
++			if targetMatches(next, key) {
++				return fmt.Errorf("deployment targets overlap on local key %q", key)
++			}
++		}
++	}
++
+ 	// Diff local vs remote to see what changes need to be applied.
+ 	uploads, deletes := d.findDiffs(local, remote, d.cfg.Force)
+ 	d.summary.NumUploads = len(uploads)
+@@ -177,7 +205,7 @@ func (d *Deployer) Deploy(ctx context.Context) error {
+ 
+ 	// Ask for confirmation before proceeding.
+ 	if d.cfg.Confirm && !d.cfg.DryRun {
+-		fmt.Printf("Continue? (Y/n) ")
++		fmt.Fprint(d.logger.StdOut(), "Continue? (Y/n) ")
+ 		var confirm string
+ 		if _, err := fmt.Scanln(&confirm); err != nil {
+ 			return err
+@@ -636,6 +664,25 @@ func stripIndexHTML(slashpath string) string {
+ // walkRemote walks the target bucket and returns a flat list.
+ func (d *Deployer) walkRemote(ctx context.Context, bucket *blob.Bucket, include, exclude hstrings.Matcher) (map[string]*blob.ListObject, error) {
+ 	retval := map[string]*blob.ListObject{}
++	err := d.listRemote(ctx, bucket, func(key string) (map[string]*blob.ListObject, error) {
++		if include != nil && !include.Match(key) {
++			d.logger.Infof("  remote dropping %q due to include\n", key)
++			return nil, nil
++		}
++		if exclude != nil && exclude.Match(key) {
++			d.logger.Infof("  remote dropping %q due to exclude\n", key)
++			return nil, nil
++		}
++		return retval, nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	return retval, nil
++}
++
++// Route before fetching missing checksums so excluded objects are never read.
++func (d *Deployer) listRemote(ctx context.Context, bucket *blob.Bucket, route func(string) (map[string]*blob.ListObject, error)) error {
+ 	iter := bucket.List(nil)
+ 	for {
+ 		obj, err := iter.Next(ctx)
+@@ -643,15 +690,13 @@ func (d *Deployer) walkRemote(ctx context.Context, bucket *blob.Bucket, include,
+ 			break
+ 		}
+ 		if err != nil {
+-			return nil, err
++			return err
+ 		}
+-		// Check include/exclude matchers.
+-		if include != nil && !include.Match(obj.Key) {
+-			d.logger.Infof("  remote dropping %q due to include\n", obj.Key)
+-			continue
++		files, err := route(obj.Key)
++		if err != nil {
++			return err
+ 		}
+-		if exclude != nil && exclude.Match(obj.Key) {
+-			d.logger.Infof("  remote dropping %q due to exclude\n", obj.Key)
++		if files == nil {
+ 			continue
+ 		}
+ 		// If the remote didn't give us an MD5, use remote attributes MD5, if that doesn't exist compute one.
+@@ -683,9 +728,9 @@ func (d *Deployer) walkRemote(ctx context.Context, bucket *blob.Bucket, include,
+ 				obj.MD5 = attrMD5
+ 			}
+ 		}
+-		retval[obj.Key] = obj
++		files[obj.Key] = obj
+ 	}
+-	return retval, nil
++	return nil
+ }
+ 
+ // uploadReason is an enum of reasons why a file must be uploaded.
+diff --git a/deploy/deployconfig/deployConfig.go b/deploy/deployconfig/deployConfig.go
+index d0b41b0..b4655c2 100644
+--- a/deploy/deployconfig/deployConfig.go
++++ b/deploy/deployconfig/deployConfig.go
+@@ -38,6 +38,8 @@ type DeployConfig struct {
+ 	// Usually set via flags.
+ 	// Target deployment Name; defaults to the first one.
+ 	Target string
++	// An optional first target in the same bucket. Its old assets are retained.
++	AssetsTarget string
+ 	// Show a confirm prompt before deploying.
+ 	Confirm bool
+ 	// DryRun will try the deployment without any remote changes.
+diff --git a/deploy/shared_listing.go b/deploy/shared_listing.go
+new file mode 100644
+index 0000000..924d50c
+--- /dev/null
++++ b/deploy/shared_listing.go
+@@ -0,0 +1,100 @@
++//go:build withdeploy
++
++package deploy
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"time"
++
++	"github.com/gohugoio/hugo/common/loggers"
++	"github.com/gohugoio/hugo/deploy/deployconfig"
++	"gocloud.dev/blob"
++)
++
++func (d *Deployer) assetsTarget() (*deployconfig.Target, error) {
++	if d.cfg.Target == "" || d.cfg.Target == d.cfg.AssetsTarget {
++		return nil, errors.New("assetsTarget requires a distinct, explicit target")
++	}
++	var assets *deployconfig.Target
++	for _, t := range d.cfg.Targets {
++		switch t.Name {
++		case d.cfg.Target:
++			if t != d.target {
++				return nil, fmt.Errorf("duplicate deployment target %q", t.Name)
++			}
++		case d.cfg.AssetsTarget:
++			if assets != nil {
++				return nil, fmt.Errorf("duplicate deployment target %q", t.Name)
++			}
++			assets = t
++		}
++	}
++	switch {
++	case assets == nil:
++		return nil, fmt.Errorf("deployment target %q not found", d.cfg.AssetsTarget)
++	case assets.URL != d.target.URL:
++		return nil, errors.New("shared deployment targets must have identical URLs")
++	case assets.StripIndexHTML || d.target.StripIndexHTML:
++		return nil, errors.New("shared deployment targets cannot use stripIndexHTML")
++	}
++	return assets, nil
++}
++
++func targetMatches(t *deployconfig.Target, key string) bool {
++	return (t.IncludeGlob == nil || t.IncludeGlob.Match(key)) &&
++		(t.ExcludeGlob == nil || !t.ExcludeGlob.Match(key))
++}
++
++func (d *Deployer) walkSharedRemote(ctx context.Context, bucket *blob.Bucket, assets *deployconfig.Target) ([2]map[string]*blob.ListObject, error) {
++	files := [2]map[string]*blob.ListObject{{}, {}}
++	err := d.listRemote(ctx, bucket, func(key string) (map[string]*blob.ListObject, error) {
++		a, p := targetMatches(assets, key), targetMatches(d.target, key)
++		switch {
++		case a && p:
++			return nil, fmt.Errorf("deployment targets overlap on remote key %q", key)
++		case a:
++			return files[0], nil
++		case p:
++			return files[1], nil
++		default:
++			return nil, nil
++		}
++	})
++	if err != nil {
++		return [2]map[string]*blob.ListObject{}, err
++	}
++	return files, nil
++}
++
++func (d *Deployer) deployWithAssets(ctx context.Context, bucket *blob.Bucket, assets *deployconfig.Target) error {
++	start := time.Now()
++	files, err := d.walkSharedRemote(ctx, bucket, assets)
++	if err != nil {
++		return err
++	}
++
++	// Keep the primary target's change summary alone on stdout.
++	first := *d
++	first.target = assets
++	first.cfg.Target, first.cfg.AssetsTarget, first.cfg.MaxDeletes = assets.Name, "", 0
++	first.logger = loggers.New(loggers.Options{Level: d.logger.Level(), StdOut: d.logger.StdErr(), StdErr: d.logger.StdErr()})
++	if !d.quiet {
++		first.logger.Printf("Shared listing in %s (%d assets, %d other files)", time.Since(start).Round(time.Millisecond), len(files[0]), len(files[1]))
++	}
++	run := func(target *Deployer, remote map[string]*blob.ListObject, next *deployconfig.Target) error {
++		start := time.Now()
++		if err := target.deployTarget(ctx, bucket, remote, next); err != nil {
++			return err
++		}
++		if !d.quiet {
++			first.logger.Printf("Target %q in %s (%d compression cache hits)", target.target.Name, time.Since(start).Round(time.Millisecond), target.summary.CompressionHits)
++		}
++		return nil
++	}
++	if err := run(&first, files[0], d.target); err != nil {
++		return fmt.Errorf("deploying assets to %q: %w", assets.Name, err)
++	}
++	return run(d, files[1], nil)
++}
+diff --git a/deploy/shared_listing_test.go b/deploy/shared_listing_test.go
+new file mode 100644
+index 0000000..4f78f30
+--- /dev/null
++++ b/deploy/shared_listing_test.go
+@@ -0,0 +1,172 @@
++//go:build withdeploy
++
++package deploy
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"regexp"
++	"testing"
++
++	qt "github.com/frankban/quicktest"
++	"github.com/gohugoio/hugo/cache/filecache"
++	"github.com/gohugoio/hugo/common/loggers"
++	"github.com/gohugoio/hugo/deploy/deployconfig"
++	"github.com/gohugoio/hugo/hugofs"
++	"github.com/spf13/afero"
++	"gocloud.dev/blob"
++	"gocloud.dev/blob/driver"
++	"gocloud.dev/blob/memblob"
++	"gocloud.dev/gcerrors"
++)
++
++func sharedDeployer(t *testing.T, bucket *blob.Bucket) *Deployer {
++	c := qt.New(t)
++	t.Cleanup(func() { c.Assert(bucket.Close(), qt.IsNil) })
++	d := newDeployer()
++	d.localFs, d.bucket = newMemPublishFs(t), bucket
++	c.Assert(writeFiles(d.localFs, []*fileData{{"en/index.html", "home"}, {"en/new.css", "css"}, {"outside.html", "ignore"}}), qt.IsNil)
++	assets := &deployconfig.Target{Name: "assets", URL: "mem://site", Include: "en/**.css"}
++	d.target = &deployconfig.Target{Name: "pages", URL: assets.URL, Include: "en/**", Exclude: assets.Include}
++	d.cfg.Targets = []*deployconfig.Target{assets, d.target}
++	for _, tgt := range d.cfg.Targets {
++		c.Assert(tgt.ParseIncludeExclude(), qt.IsNil)
++	}
++	d.cfg.Target, d.cfg.AssetsTarget = d.target.Name, assets.Name
++	d.cfg.MaxDeletes = 1
++	return d
++}
++
++func checkObject(t *testing.T, bucket *blob.Bucket, key string, exists bool) {
++	t.Helper()
++	c := qt.New(t)
++	ok, err := bucket.Exists(t.Context(), key)
++	c.Assert(err, qt.IsNil)
++	c.Assert(ok, qt.Equals, exists, qt.Commentf("key %s", key))
++}
++
++func TestDeployWithAssets(t *testing.T) {
++	c := qt.New(t)
++	ctx := t.Context()
++	d := sharedDeployer(t, memblob.OpenBucket(nil))
++	var stdout, stderr bytes.Buffer
++	d.logger = loggers.New(loggers.Options{StdOut: &stdout, StdErr: &stderr})
++	d.store = filecache.NewCache(hugofs.NewBasePathFs(afero.NewOsFs(), t.TempDir()), filecache.FileCacheConfig{Dir: "cache", MaxAge: -1})
++	quality := 5
++	d.cfg.Matchers = []*deployconfig.Matcher{{Brotli: &quality, Re: regexp.MustCompile(".*")}}
++	for _, key := range []string{"en/old.css", "en/old.html", "outside.html"} {
++		c.Assert(d.bucket.WriteAll(ctx, key, []byte("old"), nil), qt.IsNil)
++	}
++	d.cfg.DryRun = true
++	c.Assert(d.Deploy(ctx), qt.IsNil)
++	checkObject(t, d.bucket, "en/new.css", false)
++	checkObject(t, d.bucket, "en/old.html", true)
++	d.cfg.DryRun = false
++	stdout.Reset()
++	stderr.Reset()
++	c.Assert(d.Deploy(ctx), qt.IsNil)
++	c.Assert(d.summary.NumUploads, qt.Equals, 1)
++	c.Assert(d.summary.NumDeletes, qt.Equals, 1)
++	c.Assert(bytes.Count(stdout.Bytes(), []byte("Identified ")), qt.Equals, 1)
++	c.Assert(stderr.String(), qt.Contains, "Identified 1 file")
++	c.Assert(stderr.String(), qt.Contains, "--maxDeletes (0)")
++	checkObject(t, d.bucket, "en/index.html", true)
++	checkObject(t, d.bucket, "en/new.css", true)
++	checkObject(t, d.bucket, "en/old.css", true)
++	checkObject(t, d.bucket, "en/old.html", false)
++	outside, err := d.bucket.ReadAll(ctx, "outside.html")
++	c.Assert(err, qt.IsNil)
++	c.Assert(string(outside), qt.Equals, "old")
++
++	stdout.Reset()
++	stderr.Reset()
++	c.Assert(d.Deploy(ctx), qt.IsNil)
++	c.Assert(bytes.Count(stderr.Bytes(), []byte("1 compression cache hits")), qt.Equals, 2)
++	c.Assert(d.summary.CompressionHits, qt.Equals, 1)
++	c.Assert(stdout.String(), qt.Equals, "No changes required.\n")
++
++	// Switch to the single target mode to check the independent asset cache.
++	d.target = d.cfg.Targets[0]
++	d.cfg.Target, d.cfg.AssetsTarget, d.cfg.MaxDeletes = d.target.Name, "", 0
++	c.Assert(d.Deploy(ctx), qt.IsNil)
++	c.Assert(d.summary.CompressionHits, qt.Equals, 1)
++}
++
++func TestSharedTargetsRejectOverlap(t *testing.T) {
++	for _, remote := range []bool{false, true} {
++		c := qt.New(t)
++		ctx := t.Context()
++		d := sharedDeployer(t, memblob.OpenBucket(nil))
++		d.target.ExcludeGlob = nil
++		origin := "local"
++		if remote {
++			origin = "remote"
++			c.Assert(d.bucket.WriteAll(ctx, "en/old.css", []byte("old"), nil), qt.IsNil)
++		}
++		c.Assert(d.Deploy(ctx), qt.ErrorMatches, ".*overlap on "+origin+" key.*")
++		checkObject(t, d.bucket, "en/new.css", false)
++		checkObject(t, d.bucket, "en/index.html", false)
++	}
++}
++
++func TestSharedTargetsRejectAmbiguousConfig(t *testing.T) {
++	c := qt.New(t)
++	d := sharedDeployer(t, memblob.OpenBucket(nil))
++	ctx := t.Context()
++	d.cfg.AssetsTarget = "missing"
++	c.Assert(d.Deploy(ctx), qt.ErrorMatches, ".*not found")
++	d.cfg.AssetsTarget = "pages"
++	c.Assert(d.Deploy(ctx), qt.ErrorMatches, ".*distinct.*")
++	d.cfg.AssetsTarget = "assets"
++	d.cfg.Target = ""
++	c.Assert(d.Deploy(ctx), qt.ErrorMatches, ".*explicit.*")
++	d.cfg.Target = "pages"
++	d.target.StripIndexHTML = true
++	c.Assert(d.Deploy(ctx), qt.ErrorMatches, ".*stripIndexHTML")
++	d.target.StripIndexHTML = false
++	d.target.URL = "mem://another"
++	c.Assert(d.Deploy(ctx), qt.ErrorMatches, ".*identical URLs")
++	d.cfg.Targets = append(d.cfg.Targets, &deployconfig.Target{Name: "pages"})
++	c.Assert(d.Deploy(ctx), qt.ErrorMatches, "duplicate.*")
++}
++
++type failureBucket struct {
++	driver.Bucket
++	failListing bool
++	listings    int
++	writes      []string
++}
++
++func (b *failureBucket) Close() error                       { return nil }
++func (b *failureBucket) ErrorCode(error) gcerrors.ErrorCode { return gcerrors.Unknown }
++
++func (b *failureBucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driver.ListPage, error) {
++	if len(opts.PageToken) == 0 {
++		b.listings++
++		return &driver.ListPage{Objects: []*driver.ListObject{{Key: "outside.html"}}, NextPageToken: []byte("2")}, nil
++	}
++	if b.failListing {
++		return nil, errors.New("incomplete listing")
++	}
++	return &driver.ListPage{}, nil
++}
++
++func (b *failureBucket) NewTypedWriter(ctx context.Context, key, contentType string, opts *driver.WriterOptions) (driver.Writer, error) {
++	b.writes = append(b.writes, key)
++	return nil, errors.New("asset upload failed")
++}
++
++func TestSharedListingStopsOnFailure(t *testing.T) {
++	c := qt.New(t)
++	b := &failureBucket{failListing: true}
++	d := sharedDeployer(t, blob.NewBucket(b))
++	c.Assert(d.Deploy(t.Context()), qt.ErrorMatches, ".*incomplete listing.*")
++	c.Assert(b.writes, qt.HasLen, 0)
++	c.Assert(b.listings, qt.Equals, 1)
++
++	b.failListing = false
++	c.Assert(d.Deploy(t.Context()), qt.ErrorMatches, ".*asset upload failed.*")
++	c.Assert(b.writes, qt.DeepEquals, []string{"en/new.css"})
++	c.Assert(b.listings, qt.Equals, 2)
++}
