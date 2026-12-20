@@ -1,0 +1,3 @@
+# The leading space of an unchanged diff line belongs to the patch format.
+patches/*.patch whitespace=-blank-at-eol,-space-before-tab
+render.pprof binary
