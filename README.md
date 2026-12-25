@@ -1,12 +1,9 @@
 # BossHugo
 
 BossHugo is an independent distribution of
-[Hugo 0.172.4](https://github.com/gohugoio/hugo/releases/tag/v0.172.4).
+[Hugo 0.173.1](https://github.com/gohugoio/hugo/releases/tag/v0.173.1).
 It keeps the `hugo` command and includes `hugo deploy`.
 
-* The [minifier](https://github.com/jpg/hugo/commit/972dd3ef8cebb6cac93d08a961e183cfcce8b258)
-  reuses the result of minifying repeated inline JavaScript, CSS and SVG.
-  The cache lasts for one build.
 * The [CSS integration](https://github.com/jpg/hugo/pull/2) can run
   [Rocketwind](https://github.com/jpg/rocketwind/commit/9545e8a2cfe29f441da95810979acf7a37be421a)
   inside Hugo. It targets Tailwind CSS 4.3.4. The default engine still runs the CLI.
@@ -17,6 +14,20 @@ It keeps the `hugo` command and includes `hugo deploy`.
   trained on a full multilingual site build on Linux Arm64. The included
   profile retains call stacks, line numbers and weights. Machine addresses,
   filenames, labels and timestamps have been removed or anonymised.
+
+## Minify HTML
+
+Hugo 0.173 added [an optional minifier](https://github.com/gohugoio/hugo/pull/15798),
+`myminify`, that reuses the result of minifying repeated inline JavaScript,
+CSS and SVG. It replaces the cache earlier BossHugo releases patched into the
+default minifier, so choose it in each site.
+
+```toml
+[minify]
+minifier = "myminify"
+```
+
+It leaves SVG path data as written. Shorten the paths once, in the source.
 
 ## Deploy two targets with one listing
 
@@ -58,21 +69,21 @@ always read again. A missing remote checksum triggers compression.
 
 ## Install
 
-Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.172.4-cerulean.3)
+Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.173.1-cerulean.1)
 for Apple silicon (`darwin-arm64`), Linux x86-64 (`linux-amd64`) or Linux Arm
 (`linux-arm64`). Download the archive and checksum file into an empty directory.
 For example, on Apple silicon run
 
 ```sh
 set -eu
-version=0.172.4-cerulean.3
+version=0.173.1-cerulean.1
 archive="hugo_withdeploy_${version}_darwin-arm64.tar.gz"
 grep -F "  $archive" "hugo_${version}_checksums.txt" | shasum -a 256 -c -
 tar -xzf "$archive"
 ./hugo version
 ```
 
-Look for `VendorInfo=CeruleanJobs/0.172.4-cerulean.3`. Keep the archive digest
+Look for `VendorInfo=CeruleanJobs/0.173.1-cerulean.1`. Keep the archive digest
 in the consuming project so an upgrade changes the version and digest together.
 The macOS build is for local development and has no Apple notarisation.
 
@@ -92,7 +103,7 @@ for the CLI build. Use the same source files and Tailwind version.
 
 ## Build from source
 
-Run `make` in a fresh checkout with Git, Make, tar and Go 1.27.4. The
+Run `make` in a fresh checkout with Git, Make, tar and Go 1.27.5. The
 [Makefile](Makefile) pins every source commit. It applies the patches to the
 upstream release, runs the affected Go package tests and builds three archives
 and a SHA-256 manifest in `build/dist/`. The Go compiler uses the release's
