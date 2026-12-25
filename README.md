@@ -10,6 +10,9 @@ It keeps the `hugo` command and includes `hugo deploy`.
 * [Brotli and deployment caching](https://github.com/jpg/hugo/pull/5) let
   `hugo deploy` reuse compressed checksums when the source, encoder, settings,
   remote object size and remote checksum agree. Existing gzip rules benefit too.
+* [Build state](https://github.com/jpg/hugo/pull/6) predicts which pages a build
+  will change and reports how that compares with the result. It is off unless
+  `build.stateFile` is set, and every page is still rendered.
 * The Go compiler uses [profile-guided optimisation](https://go.dev/doc/pgo)
   trained on a full multilingual site build on Linux Arm64. The included
   profile retains call stacks, line numbers and weights. Machine addresses,
@@ -69,21 +72,21 @@ always read again. A missing remote checksum triggers compression.
 
 ## Install
 
-Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.173.1-cerulean.1)
+Choose the [release](https://github.com/CeruleanJobs/BossHugo/releases/tag/v0.173.1-cerulean.2)
 for Apple silicon (`darwin-arm64`), Linux x86-64 (`linux-amd64`) or Linux Arm
 (`linux-arm64`). Download the archive and checksum file into an empty directory.
 For example, on Apple silicon run
 
 ```sh
 set -eu
-version=0.173.1-cerulean.1
+version=0.173.1-cerulean.2
 archive="hugo_withdeploy_${version}_darwin-arm64.tar.gz"
 grep -F "  $archive" "hugo_${version}_checksums.txt" | shasum -a 256 -c -
 tar -xzf "$archive"
 ./hugo version
 ```
 
-Look for `VendorInfo=CeruleanJobs/0.173.1-cerulean.1`. Keep the archive digest
+Look for `VendorInfo=CeruleanJobs/0.173.1-cerulean.2`. Keep the archive digest
 in the consuming project so an upgrade changes the version and digest together.
 The macOS build is for local development and has no Apple notarisation.
 
