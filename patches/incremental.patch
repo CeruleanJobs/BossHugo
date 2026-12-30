@@ -1,0 +1,142 @@
+--- a/hugolib/hugo_sites_build.go
++++ b/hugolib/hugo_sites_build.go
+@@ -25,6 +25,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/CeruleanJobs/BossHugo/incremental/hook"
+ 	"github.com/bep/debounce"
+ 	"github.com/bep/helpers/maphelpers"
+ 	"github.com/bep/logg"
+@@ -412,8 +413,38 @@
+ 		loggers.TimeTrackf(l, start, h.buildCounters.loggFields(), "")
+ 	}()
+ 
+-	siteRenderContext := &siteRenderContext{cfg: config, infol: l, multihost: h.Configs.IsMultihost}
++	experiment, err := hook.Start()
++	if err != nil {
++		return err
++	}
++	siteRenderContext := &siteRenderContext{experiment: experiment, cfg: config, infol: l, multihost: h.Configs.IsMultihost}
+ 
++	// Reuse the traversal for the duration of this single render only. Still
++	// shift every page of every site on every format, including resources.
++	walks := make(map[*Site][]*pageState)
++	prepare := func(site *Site, active bool, idx int) error {
++		if experiment == nil {
++			return site.preparePagesForRender(active, idx)
++		}
++		pages, ok := walks[site]
++		if !ok {
++			err := site.pageMap.forEeachPageIncludingBundledPages(nil, func(p *pageState) (bool, error) {
++				pages = append(pages, p)
++				return false, nil
++			})
++			if err != nil {
++				return err
++			}
++			walks[site] = pages
++		}
++		for _, p := range pages {
++			if err := p.shiftToOutputFormat(active, idx); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++
+ 	renderErr := func(err error) error {
+ 		if err == nil {
+ 			return nil
+@@ -466,7 +497,7 @@
+ 					return nil
+ 				default:
+ 					for s2 := range h.allSites(nil) {
+-						if err := s2.preparePagesForRender(s == s2, siteRenderContext.sitesOutIdx); err != nil {
++						if err := prepare(s2, s == s2, siteRenderContext.sitesOutIdx); err != nil {
+ 							return err
+ 						}
+ 					}
+@@ -517,7 +548,7 @@
+ 
+ 	}
+ 
+-	return nil
++	return experiment.Finish()
+ }
+ 
+ func (h *HugoSites) renderDeferred(l logg.LevelLogger) error {
+--- a/hugolib/site_render.go
++++ b/hugolib/site_render.go
+@@ -20,6 +20,7 @@
+ 	"strings"
+ 	"sync"
+ 
++	"github.com/CeruleanJobs/BossHugo/incremental/hook"
+ 	"github.com/bep/logg"
+ 	"github.com/gohugoio/go-radix"
+ 	"github.com/gohugoio/hugo/common/paths"
+@@ -42,7 +43,8 @@
+ }
+ 
+ type siteRenderContext struct {
+-	cfg *BuildCfg
++	experiment *hook.Hook
++	cfg        *BuildCfg
+ 
+ 	infol logg.LevelLogger
+ 
+@@ -204,6 +206,19 @@
+ 		}
+ 
+ 		targetPath := p.targetPaths().TargetFilename
++		var family *hook.Family
++		if ctx.experiment != nil && p.outputFormat().Name == "html" && (p.Kind() == kinds.KindPage || p.Kind() == kinds.KindTerm) {
++			family, err = ctx.experiment.Begin(targetPath)
++			if err != nil {
++				if sendErr(err) {
++					continue
++				}
++				return
++			}
++			if family != nil && family.Reused {
++				continue
++			}
++		}
+ 
+ 		s.Log.Trace(
+ 			func() string {
+@@ -243,7 +258,7 @@
+ 		}
+ 
+ 		if p.paginator != nil && p.paginator.current != nil {
+-			if err := s.renderPaginator(p, templ); err != nil {
++			if err := s.renderPaginator(p, templ, family); err != nil {
+ 				if sendErr(err) {
+ 					continue
+ 				} else {
+@@ -289,7 +304,7 @@
+ }
+ 
+ // renderPaginator must be run after the owning Page has been rendered.
+-func (s *Site) renderPaginator(p *pageState, templ *tplimpl.TemplInfo) error {
++func (s *Site) renderPaginator(p *pageState, templ *tplimpl.TemplInfo, family *hook.Family) error {
+ 	paginatePath := s.Conf.Pagination().Path
+ 
+ 	d := p.targetPathDescriptor
+@@ -304,6 +319,7 @@
+ 		// Write alias for page 1
+ 		d.Addends = page.PaginationAddend(paginatePath, 1)
+ 		targetPaths := page.CreateTargetPaths(d)
++		family.Add(targetPaths.TargetFilename)
+ 
+ 		if err := s.writeDestAlias(targetPaths.TargetFilename, p.Permalink(), f, p); err != nil {
+ 			return err
+@@ -317,6 +333,7 @@
+ 		p.paginator.current = current
+ 		d.Addends = page.PaginationAddend(paginatePath, current.PageNumber())
+ 		targetPaths := page.CreateTargetPaths(d)
++		family.Add(targetPaths.TargetFilename)
+ 
+ 		if err := s.renderAndWritePage(
+ 			&s.PathSpec.ProcessingStats.PaginatorPages,

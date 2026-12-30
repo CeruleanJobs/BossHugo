@@ -47,3 +47,17 @@ $(PLATFORMS): prepare
 package: $(PLATFORMS)
 	cd build/src && cp "$$(go list -mod=readonly -m -f '{{.Dir}}' github.com/andybalholm/brotli)/LICENSE" ../LICENSE-Brotli
 	go run archive.go build $(VERSION) $(PLATFORMS)
+
+# Isolated experiment. Never applied to release sources or archives.
+.PHONY: incremental
+incremental: build/inc/go.mod
+	cd incremental && go build -mod=readonly -trimpath -o ../build/replay ./cmd/replay
+	cd build/inc && go build -trimpath -buildvcs=false -mod=readonly -tags withrocketwind -pgo=../../render.pprof -ldflags "-s -w -X github.com/gohugoio/hugo/common/hugo.vendorInfo=BossHugo/incremental -X github.com/gohugoio/hugo/common/hugo.buildDate=$(DATE)" -o ../hugo-incremental .
+	cd incremental && TEST_INCREMENTAL_HUGO="$(CURDIR)/build/hugo-incremental" go test -mod=readonly -count=1 ./...
+
+build/inc/go.mod: patches/incremental.patch
+	test -d build/src || $(MAKE) prepare
+	test ! -d build/inc
+	cp -R build/src build/inc
+	git apply --directory=build/inc patches/incremental.patch
+	cd build/inc && go mod edit -require=github.com/CeruleanJobs/BossHugo/incremental@v0.0.0 -replace=github.com/CeruleanJobs/BossHugo/incremental=../../incremental

@@ -111,3 +111,9 @@ dependencies and a local replacement for Rocketwind.
 
 The archives include Hugo's Apache 2.0 licence and the MIT licences for
 Brotli, Rocketwind and Tailwind CSS. This is an independent distribution.
+
+## Incremental build experiment
+
+[Build and test the query replay prototype](incremental/README.md) with
+`make incremental`. This separate binary has no deployment command. It is
+outside the release targets.
